@@ -113,6 +113,70 @@ class HealthTests(unittest.TestCase):
         manager.weather_enabled=False;manager._weather_error='failed'
         self.assertTrue(manager._health_weather_check(100)[0])
 
+    def _overlay_manager(self):
+        tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name) / 'photo.png'
+        image = QImage(80, 50, QImage.Format.Format_RGB32); image.fill(Qt.GlobalColor.blue)
+        image.save(str(path))
+        with patch('utils.weather_client.WeatherClient.fetch_weather'):
+            manager = SlideshowManager([tmp.name], image_paths=[str(path)], weather_enabled=True,
+                                       motion_enabled=False, night_start='21:00', night_end='05:30')
+        manager.resize(1920, 1080); manager.show(); APP.processEvents()
+        self.addCleanup(manager.close)
+        manager._on_weather_success({
+            'city': 'Medford Airport', 'condition': 'Clear', 'temperature': 66,
+            'humidity': 30, 'wind_speed': 6, 'wind_direction': 270,
+            'sunrise': 1700000000, 'sunset': 1700040000,
+            'observed_at': datetime.now(timezone.utc).isoformat(),
+        })
+        manager.viewer.sidebar.set_event_view({
+            'imminent': True, 'title': 'Dinner', 'when': 'Tonight', 'countdown': 'In 10 minutes'
+        })
+        APP.processEvents()
+        return manager, path
+
+    def test_black_screen_preserves_weather_solar_sidebar_and_event_overlay(self):
+        manager, _ = self._overlay_manager()
+        viewer = manager.viewer
+        sidebar = viewer.sidebar
+        before = {
+            'weather': sidebar.weather_panel.isVisible(),
+            'weather_text': viewer._weather_text,
+            'solar_text': viewer._sunrise_sunset_text,
+            'solar': tuple(label.text() for label in sidebar.solar_labels),
+            'event': (sidebar.event_panel.title.text(), sidebar.event_panel.isVisible()),
+        }
+        viewer.show_black_screen()
+        self.assertEqual(sidebar.weather_panel.isVisible(), before['weather'])
+        self.assertEqual(viewer._weather_text, before['weather_text'])
+        self.assertEqual(viewer._sunrise_sunset_text, before['solar_text'])
+        self.assertEqual(tuple(label.text() for label in sidebar.solar_labels), before['solar'])
+        self.assertEqual((sidebar.event_panel.title.text(), sidebar.event_panel.isVisible()), before['event'])
+        self.assertTrue(viewer.no_photos_label.isVisible())
+        self.assertTrue(viewer.clock_label.text())
+
+    def test_repeated_empty_discovery_then_recovery_preserves_overlays(self):
+        manager, path = self._overlay_manager()
+        viewer = manager.viewer
+        sidebar = viewer.sidebar
+        expected = (viewer._weather_text, viewer._sunrise_sunset_text,
+                    tuple(label.text() for label in sidebar.solar_labels),
+                    sidebar.weather_panel.isVisible(), sidebar.event_panel.title.text())
+        for _ in range(3):
+            manager._apply_discovered_images([])
+            self.assertTrue(viewer.no_photos_label.isVisible())
+            self.assertEqual((viewer._weather_text, viewer._sunrise_sunset_text,
+                              tuple(label.text() for label in sidebar.solar_labels),
+                              sidebar.weather_panel.isVisible(), sidebar.event_panel.title.text()), expected)
+        manager._apply_discovered_images([str(path)])
+        self.assertEqual(manager.current_image_path, str(path))
+        self.assertFalse(viewer.no_photos_label.isVisible())
+        self.assertEqual(viewer._weather_text, expected[0])
+        self.assertEqual(viewer._sunrise_sunset_text, expected[1])
+        self.assertEqual(tuple(label.text() for label in sidebar.solar_labels), expected[2])
+        self.assertTrue(sidebar.weather_panel.isVisible())
+        self.assertEqual(sidebar.event_panel.title.text(), expected[4])
+
     def test_full_window_edge_day_night_resize_and_clear(self):
         manager=self.manager();manager.evaluate_night_mode(time(12))
         manager._on_weather_success({'condition':'Clear','temperature':65,'humidity':40,'wind_speed':3,

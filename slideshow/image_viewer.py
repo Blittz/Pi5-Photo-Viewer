@@ -138,6 +138,12 @@ class ImageViewer(QGraphicsView):
         self.metadata_label.setTextFormat(Qt.TextFormat.RichText)
         self.metadata_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.metadata_label.hide()
+        self.no_photos_label = QLabel(self.viewport())
+        self.no_photos_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.no_photos_label.setStyleSheet("color: rgba(243,238,229,190); background: transparent; font-size: 18px;")
+        self.no_photos_label.setText("Photos unavailable — retrying…")
+        self.no_photos_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.no_photos_label.hide()
         self.event_caption = EventCaption(self.viewport())
         self.metadata_horizontal_padding = 32
         self.overlay_margin = 18
@@ -162,13 +168,12 @@ class ImageViewer(QGraphicsView):
         self.next_pixmap_item.setPixmap(empty_pixmap)
         self._photo_folder_text = ""
         self._photo_date_text = ""
-        self._weather_text = ""
-        self._sunrise_sunset_text = ""
         self._update_metadata_label()
-        self.set_weather_overlay(None)
         self._update_clock_display()
 
         self.scene.setSceneRect(QRectF(self.viewport().rect()))
+        self.no_photos_label.setGeometry(self.viewport().rect())
+        self.no_photos_label.show()
         self.viewport().update()
 
     def resizeEvent(self, event):
@@ -176,12 +181,15 @@ class ImageViewer(QGraphicsView):
         if not hasattr(self, "sidebar"):
             return
         self._update_sidebar_geometry()
+        if hasattr(self, "no_photos_label"):
+            self.no_photos_label.setGeometry(self.viewport().rect())
         if not self._current_pixmap.isNull():
             self._fit_pixmap()
         self._update_metadata_label()
         self._update_overlay_positions()
 
     def set_image(self, image_path, duration=None, transition=None):
+        self.no_photos_label.hide()
         reader = QImageReader(image_path)
         reader.setAutoTransform(True)
         pixmap = QPixmap.fromImage(reader.read())

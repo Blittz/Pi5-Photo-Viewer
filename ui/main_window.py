@@ -335,22 +335,9 @@ class MainWindow(QWidget):
 
     def start_slideshow(self):
         self.cancel_auto_start()
-        if not self.folders:
-            self.auto_start_label.setText("No photo folders are selected. Choose a folder, then click Start Slideshow.")
-            return
-        unavailable = [folder for folder in self.folders if not os.path.isdir(folder) or not os.access(folder, os.R_OK | os.X_OK)]
-        if unavailable:
-            self.auto_start_label.setText("Photo folder unavailable: " + ", ".join(unavailable) + ". Reconnect it or choose another folder.")
-            return
-        # Decode only until a usable photo is found. Checking every file up front
-        # can delay opening large collections; the slideshow skips bad files later.
-        images = get_all_images_from_folders(self.folders)
-        first_usable = next((index for index, path in enumerate(images)
-                             if not QImageReader(path).read().isNull()), None)
-        if first_usable is None:
-            self.auto_start_label.setText("No usable photos were found in the selected folders. Choose a folder with readable images.")
-            return
-        images = images[first_usable:]
+        # Always open the fullscreen viewer after the countdown. Network folders
+        # may be unavailable; SlideshowManager retries discovery in the background.
+        images = []
         shuffle = self.shuffle_checkbox.isChecked()
         duration = self.duration_slider.value()
         motion_enabled = self.motion_checkbox.isChecked()

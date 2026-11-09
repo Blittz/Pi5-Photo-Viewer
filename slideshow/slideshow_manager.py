@@ -1,7 +1,10 @@
 import os
 import random
 from datetime import datetime, time as time_cls, timezone
-from PyQt6.QtCore import QTimer, Qt, pyqtSignal
+import json
+import sys
+from pathlib import Path
+from PyQt6.QtCore import QTimer, Qt, pyqtSignal, QProcess
 from PyQt6.QtWidgets import QWidget, QStackedLayout
 from PyQt6.QtGui import QImageReader
 from .image_viewer import ImageViewer, SUPPORTED_TRANSITIONS
@@ -121,6 +124,10 @@ class SlideshowManager(QWidget):
         # Timer to refresh folder images
         self.refresh_timer = QTimer(self)
         self.refresh_timer.timeout.connect(self.refresh_images)
+        self._discovery_process = None
+        self._discovery_timeout = QTimer(self)
+        self._discovery_timeout.setSingleShot(True)
+        self._discovery_timeout.timeout.connect(self._discovery_timed_out)
 
         # Timer to monitor night schedule
         self.idle_cursor = IdleCursor(self)
@@ -132,7 +139,7 @@ class SlideshowManager(QWidget):
         self.weather_status_timer.timeout.connect(self._refresh_weather_overlay)
         self.weather_status_timer.start()
 
-        if image_paths is None:
+        if image_paths is None or not image_paths:
             self.load_images()
         else:
             self.images = list(image_paths)
@@ -141,7 +148,7 @@ class SlideshowManager(QWidget):
         self.start_slideshow()
 
         self.slideshow_timer.start(self.duration * 1000)
-        self.refresh_timer.start(60000)  # 60 seconds
+        self.refresh_timer.start(30000)  # retry disconnected shares without busy polling
         if self.night_start is not None and self.night_end is not None:
             self.night_timer.start(60000)  # 60 seconds
         else:
@@ -207,13 +214,50 @@ class SlideshowManager(QWidget):
         return True, ""
 
     def load_images(self):
-        self.images = get_all_images_from_folders(self.folders)
-        if self.shuffle:
-            random.shuffle(self.images)
+        self.images = []
+        self.viewer.show_black_screen()
+        self.refresh_images()
 
     def refresh_images(self):
-        new_images = get_all_images_from_folders(self.folders)
+        if self._discovery_process is not None:
+            return
+        helper = str(Path(__file__).resolve().parents[1] / 'utils' / 'photo_discovery.py')
+        process = QProcess(self)
+        process.finished.connect(self._discovery_finished)
+        process.errorOccurred.connect(self._discovery_failed)
+        self._discovery_process = process
+        process.start(sys.executable, [helper, *map(str, self.folders)])
+        self._discovery_timeout.start(6000)
 
+    def _discovery_timed_out(self):
+        if self._discovery_process is not None:
+            self._discovery_process.kill()
+
+    def _discovery_failed(self, _error):
+        if self._discovery_process is not None and self._discovery_process.state() == QProcess.ProcessState.NotRunning:
+            self._finish_discovery([])
+
+    def _discovery_finished(self, exit_code, exit_status):
+        process = self._discovery_process
+        if process is None:
+            return
+        try:
+            data = json.loads(bytes(process.readAllStandardOutput()).decode())
+            images = data if exit_code == 0 and exit_status == QProcess.ExitStatus.NormalExit and isinstance(data, list) else []
+        except (ValueError, UnicodeDecodeError):
+            images = []
+        self._finish_discovery(images)
+
+    def _finish_discovery(self, images):
+        process = self._discovery_process
+        if process is None:
+            return
+        self._discovery_timeout.stop()
+        self._discovery_process = None
+        process.deleteLater()
+        self._apply_discovered_images(images)
+
+    def _apply_discovered_images(self, new_images):
         if self.shuffle:
             random.shuffle(new_images)
 
@@ -225,6 +269,10 @@ class SlideshowManager(QWidget):
             self.current_image_path = None
 
         self.images = new_images
+        if self.images:
+            self.start_slideshow()
+        else:
+            self.viewer.show_black_screen()
 
     def start_slideshow(self):
         if not self.images:
@@ -242,6 +290,8 @@ class SlideshowManager(QWidget):
             if self.images:
                 index %= len(self.images)
         if not self.images:
+            self.current_image_path = None
+            self.viewer.show_black_screen()
             return
         previous_path = self.current_image_path
         self.current_index = index % len(self.images)
@@ -299,6 +349,13 @@ class SlideshowManager(QWidget):
         self.health_monitor.stop()
         self.event_client.stop()
         self.event_timer.stop()
+        self._discovery_timeout.stop()
+        if self._discovery_process is not None:
+            process = self._discovery_process
+            process.kill()
+            process.waitForFinished(100)
+            process.deleteLater()
+            self._discovery_process = None
         self.idle_cursor.stop()
         self.slideshow_timer.stop()
         self.refresh_timer.stop()

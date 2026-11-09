@@ -165,18 +165,17 @@ class AutoStartTests(unittest.TestCase):
                 window = self.open_window()
                 window.folders = [] if kind == "none" else [str(folder)]
                 self.expire(window)
-                self.assertFalse(hasattr(window, "slideshow"))
+                self.assertTrue(hasattr(window, "slideshow"))
                 self.assertFalse(window.auto_start_timer.isActive())
                 self.assertTrue(window.isVisible())
-                self.assertIn({"missing": "unavailable", "empty": "No usable photos",
-                               "corrupt": "No usable photos", "none": "No photo folders"}[kind],
-                              window.auto_start_label.text())
+                self.assertIn("started", window.auto_start_label.text())
 
     def test_corrupt_images_are_excluded_from_startup(self):
         self.manager_patch.stop()
         (self.photos / "broken.png").write_text("not a photo")
         window = self.open_window()
         self.expire(window)
+        QTest.qWait(250)
         window.slideshow.next_image()
         self.assertEqual(window.slideshow.images, [str(self.photos / "photo.png")])
 
@@ -184,6 +183,7 @@ class AutoStartTests(unittest.TestCase):
         self.manager_patch.stop()
         window = self.open_window()
         self.expire(window)
+        QTest.qWait(250)
         APP.processEvents()
         self.assertEqual(window.slideshow.current_image_path, str(self.photos / "photo.png"))
         self.assertFalse(window.slideshow.viewer._current_pixmap.isNull())
@@ -196,6 +196,7 @@ class AutoStartTests(unittest.TestCase):
         self.manager_patch.stop()
         window = self.open_window()
         self.expire(window)
+        QTest.qWait(250)
         broken = self.photos / "broken.png"
         broken.write_text("not a photo")
         window.slideshow.images = [str(broken), str(self.photos / "photo.png")]
@@ -203,13 +204,33 @@ class AutoStartTests(unittest.TestCase):
         self.assertEqual(window.slideshow.images, [str(self.photos / "photo.png")])
         self.assertEqual(window.slideshow.current_image_path, str(self.photos / "photo.png"))
 
-    def test_folder_disappearing_during_countdown_blocks_start(self):
+    def test_share_disappearance_and_reconnection_recovers(self):
+        self.manager_patch.stop()
+        window = self.open_window()
+        self.expire(window)
+        QTest.qWait(250)
+        slideshow = window.slideshow
+        self.assertEqual(slideshow.images, [str(self.photos / "photo.png")])
+        (self.photos / "photo.png").unlink()
+        slideshow.refresh_images()
+        QTest.qWait(250)
+        self.assertEqual(slideshow.images, [])
+        self.assertTrue(slideshow.viewer.no_photos_label.isVisible())
+        image = QImage(10, 10, QImage.Format.Format_RGB32)
+        image.fill(Qt.GlobalColor.blue)
+        image.save(str(self.photos / "photo.png"))
+        slideshow.refresh_images()
+        QTest.qWait(250)
+        self.assertEqual(slideshow.images, [str(self.photos / "photo.png")])
+        self.assertFalse(slideshow.viewer.no_photos_label.isVisible())
+
+    def test_folder_disappearing_during_countdown_still_opens_viewer(self):
         window = self.open_window()
         (self.photos / "photo.png").unlink()
         self.photos.rmdir()
         self.expire(window)
-        self.assertFalse(hasattr(window, "slideshow"))
-        self.assertIn("unavailable", window.auto_start_label.text())
+        self.assertTrue(hasattr(window, "slideshow"))
+        self.assertTrue(window.isVisible())
 
 
 if __name__ == "__main__":
