@@ -7,12 +7,15 @@ import sys
 import time
 
 from PyQt6.QtCore import QObject, QProcess, QTimer, pyqtSignal, pyqtSlot
-from .health_probe import EXPECTED_PHOTO_MOUNT
+from .health_probe import BOT_HEALTH_FILE, EXPECTED_PHOTO_MOUNT, SAVER_STALE, SAVER_UNAVAILABLE
 
 log = logging.getLogger(__name__)
 CHECK_INTERVAL_MS = 30000
 PROBE_TIMEOUT_MS = 6000
 CONFIRM_FAILURES = 2
+# These only repeat what a more specific warning already says, so they are hidden beside it.
+REDUNDANT_WITH_SERVICE_DOWN = {SAVER_STALE, SAVER_UNAVAILABLE}
+REDUNDANT_WITH_SHARE_DOWN = {'Photo saving blocked: share unavailable'}
 # Jobs outlive a closing window only until their killed child has been reaped.
 # Strong ownership prevents garbage collection of callbacks during Qt teardown.
 _ACTIVE_PROBES = set()
@@ -49,7 +52,12 @@ class HealthState:
                 self.issues[key] = message
 
     def messages(self):
-        return tuple(self.issues[key] for key in ('share', 'weather', 'bot') if key in self.issues)
+        keys = [key for key in ('share', 'weather', 'bot', 'saver') if key in self.issues]
+        saver = self.issues.get('saver')
+        if saver is not None and (('bot' in self.issues and saver in REDUNDANT_WITH_SERVICE_DOWN)
+                                  or ('share' in self.issues and saver in REDUNDANT_WITH_SHARE_DOWN)):
+            keys.remove('saver')
+        return tuple(self.issues[key] for key in keys)
 
 
 class ProbeJob(QObject):
@@ -75,7 +83,7 @@ class ProbeJob(QObject):
         self.deadline.start(PROBE_TIMEOUT_MS)
 
     def _failure_message(self):
-        return 'Photo share check failed' if self.key == 'share' else 'Photo bot service status unavailable'
+        return {'share': 'Photo share check failed', 'saver': SAVER_UNAVAILABLE}.get(self.key, 'Photo bot service status unavailable')
 
     def _finish(self, ok, message):
         if not self.done:
@@ -104,6 +112,7 @@ class ProbeJob(QObject):
 
     def _timeout(self):
         self._finish(False, 'Photo share check timed out' if self.key == 'share'
+                     else SAVER_UNAVAILABLE if self.key == 'saver'
                      else 'Photo bot service status unavailable')
 
     @pyqtSlot()
@@ -149,6 +158,7 @@ class HealthMonitor(QObject):
         self.record('weather', ok, message)
         self._start_probe('share', [str(EXPECTED_PHOTO_MOUNT), *self.folders])
         self._start_probe('bot', [])
+        self._start_probe('saver', [str(BOT_HEALTH_FILE)])
 
     def record(self, key, ok, message=''):
         if self._stopped:
