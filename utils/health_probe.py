@@ -1,12 +1,35 @@
 """Read-only health probes, executed in disposable processes off the GUI thread."""
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 
 EXPECTED_PHOTO_MOUNT = Path.home() / 'server' / 'Shared'
 BOT_SERVICE = 'discord-bot.service'
+# The bot publishes photo-saving health here (same private directory as the scheduled-event feed). Set the same
+# BOT_HEALTH_FILE in both applications to move it.
+BOT_HEALTH_FILE = Path(os.getenv('BOT_HEALTH_FILE', str(Path.home() / '.local/state/discord-photo-viewer/bot-health.json'))).expanduser()
+SAVER_STALE_SECONDS = 180
+SAVER_MAX_BYTES = 16 * 1024
+# Fixed wording per issue code, in priority order. The file only ever carries codes, so a damaged or hostile file
+# cannot put its own text on screen.
+SAVER_MESSAGES = {
+    'readonly': 'Photo saving blocked: share is read-only',
+    'denied': 'Photo saving blocked: no write permission',
+    'full': 'Photo saving blocked: share is full',
+    'unavailable': 'Photo saving blocked: share unavailable',
+    'failing': 'Photo downloads are failing',
+    'review': 'Photo folders need review',
+    'discord': 'Discord channel checks failing',
+    'gateway': 'Discord connection lost',
+    'inactive': 'Photo saver is not running',
+}
+SAVER_UNKNOWN = 'Photo bot reports a problem'
+SAVER_STALE = 'Photo bot not responding'
+SAVER_UNAVAILABLE = 'Photo bot status unavailable'
 
 
 def mount_identity(mount):
@@ -73,6 +96,43 @@ def check_bot():
     return True, ''
 
 
+def read_saver_status(path):
+    # Never follow symlinks or read special files; bound the size; validate the shape.
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as file:
+        if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+            raise ValueError('Not a regular file')
+        data = file.read(SAVER_MAX_BYTES + 1)
+    if len(data) > SAVER_MAX_BYTES:
+        raise ValueError('Oversized status')
+    status = json.loads(data)
+    if not isinstance(status, dict) or status.get('schema_version') != 1:
+        raise ValueError('Unsupported status')
+    issues = status.get('issues')
+    if not isinstance(issues, list) or not all(isinstance(code, str) for code in issues) or len(issues) > 32:
+        raise ValueError('Invalid issues')
+    updated = datetime.fromisoformat(status['updated_at'])
+    if updated.tzinfo is None:
+        raise ValueError('Missing timezone')
+    return updated.astimezone(timezone.utc), issues
+
+
+def check_saver(path, now=None):
+    """Healthy only when the bot wrote the file recently and reports no photo-saving problem."""
+    updated, issues = read_saver_status(path)
+    age = ((now or datetime.now(timezone.utc)) - updated).total_seconds()
+    if age > SAVER_STALE_SECONDS or age < -300:
+        return False, SAVER_STALE
+    messages = [SAVER_MESSAGES[code] for code in SAVER_MESSAGES if code in issues]
+    if any(code not in SAVER_MESSAGES for code in issues):
+        messages.append(SAVER_UNKNOWN)
+    if not messages:
+        return True, ''
+    # Keep the on-screen warning short: two messages, then a count.
+    shown = ' · '.join(messages[:2])
+    return False, shown + (f' · +{len(messages) - 2} more' if len(messages) > 2 else '')
+
+
 def main():
     kind = sys.argv[1]
     try:
@@ -80,10 +140,13 @@ def main():
             result = check_share(sys.argv[2], sys.argv[3:])
         elif kind == 'bot':
             result = check_bot()
+        elif kind == 'saver':
+            result = check_saver(sys.argv[2])
         else:
             raise ValueError('Unknown check')
     except Exception:
         result = (False, 'Photo share unreadable' if kind == 'share'
+                  else SAVER_UNAVAILABLE if kind == 'saver'
                   else 'Photo bot service status unavailable')
     print(json.dumps({'ok': result[0], 'message': result[1]}))
 

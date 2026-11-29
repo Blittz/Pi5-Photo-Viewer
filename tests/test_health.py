@@ -256,14 +256,16 @@ class HealthTests(unittest.TestCase):
             monitor=health_monitor.HealthMonitor([],lambda age:(True,''))
             monitor.timer.stop();self.addCleanup(monitor.stop)
             ticks=[];timer=QTimer();timer.setInterval(10);timer.timeout.connect(lambda:ticks.append(1));timer.start()
-            monitor.check();self.assertEqual(len(monitor._processes),2)
-            monitor.check();self.assertEqual(len(monitor._processes),2)
+            monitor.check();self.assertEqual(set(monitor._processes),{'share','bot','saver'})
+            monitor.check();self.assertEqual(len(monitor._processes),3)
             QTest.qWait(200)
             self.assertGreater(len(ticks),3)
             self.assertFalse(monitor._processes)
             self.assertEqual(monitor.state.failures['share'],1)
+            self.assertEqual(monitor.state.failures['saver'],1)
             monitor.check();QTest.qWait(200)
             self.assertIn('share',monitor.state.issues)
+            self.assertEqual(monitor.state.issues['saver'],'Photo bot status unavailable')
             timer.stop()
 
 

@@ -95,6 +95,16 @@
     bounded to six seconds, overlapping probes are prevented, and two consecutive
     failed samples confirm a warning. Service status does not establish a working
     Discord connection; the viewer never contacts Discord or restarts services.
+    The bot also reports whether it can actually save photos. It tests a real write to
+    the share every two minutes and publishes a small private status file
+    (<code>~/.local/state/discord-photo-viewer/bot-health.json</code>, or the absolute path in
+    <code>BOT_HEALTH_FILE</code> for both applications). The viewer reads it every 30 seconds with
+    the same bounded, read-only worker and the same two-sample debounce, and shows fixed
+    wording for each problem code: a read-only or unwritable share, a full share, failing
+    downloads, folders needing review, failing Discord channel checks, a lost Discord
+    connection or a stopped photo saver. A status file older than three minutes, or missing,
+    shows as the bot not responding; this is hidden while the service-stopped warning already
+    says so. The file is never trusted for text: only known codes are displayed.
     Weather health uses the existing request-error and 90-minute observation-age
     rules, with a 90-second initial-data grace period and the same two-sample
     debounce. No additional weather requests are made. Only health transitions
